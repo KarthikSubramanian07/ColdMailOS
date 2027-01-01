@@ -44,5 +44,8 @@
   "dependencies": {
     "robots-parser": "^3.0.1",
     "zod": "^4.6.6"
+  },
+  "overrides": {
+    "ws": "^8.23.2"
   }
 }
