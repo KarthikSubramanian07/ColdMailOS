@@ -2,7 +2,7 @@
 
 /** Cloudflare Worker environment - bindings, secrets, and vars. */
 export interface Env {
-  /** KV: holds per-user config (config:*) and per-URL content hashes (hash:*). */
+  /** KV: holds per-user config (config:*) and per-URL content hashes (synced:*). */
   KV: KVNamespace;
   /** Optional Queues driver: when bound, the cron fans out one job per URL. */
   SCRAPE_QUEUE?: Queue<{ url: string; attempts?: number }>;
@@ -38,6 +38,9 @@ export interface Env {
   ENABLE_CLICK_TRACKING?: string;
   /** "true" embeds an open pixel via /o (opt-in, off; unreliable, HTML email). */
   ENABLE_OPEN_TRACKING?: string;
+
+  /** Set by `countRequests` for the length of one run. */
+  requests?: { used: number };
 }
 
 /** Outreach mode. Free string (not a strict enum) so new modes are trivial. */

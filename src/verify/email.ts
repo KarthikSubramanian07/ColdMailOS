@@ -1,4 +1,5 @@
 import type { Env } from "../types";
+import { request } from "../http";
 
 /**
  * Lightweight, Workers-native email grading. We do everything that's possible
@@ -68,7 +69,7 @@ async function hasMx(env: Env, domain: string, spend?: () => void): Promise<bool
   if (cached === "1") return true;
   if (cached === "0") return false;
   try {
-    const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${domain}&type=MX`, {
+    const res = await request(env, `https://cloudflare-dns.com/dns-query?name=${domain}&type=MX`, {
       headers: { accept: "application/dns-json" },
     });
     spend?.();

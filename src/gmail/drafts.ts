@@ -1,4 +1,5 @@
 import type { Env } from "../types";
+import { request } from "../http";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const DRAFTS_URL = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
@@ -20,7 +21,7 @@ export interface DraftOutput {
 
 /** Exchange the stored refresh token for a short-lived access token. */
 export async function getAccessToken(env: Env): Promise<string> {
-  const res = await fetch(TOKEN_URL, {
+  const res = await request(env, TOKEN_URL, {
     method: "POST",
     headers: { "Content-Type": "application/x-www-form-urlencoded" },
     body: new URLSearchParams({
@@ -47,7 +48,7 @@ export async function createDraft(env: Env, input: DraftInput): Promise<DraftOut
   const accessToken = await getAccessToken(env);
   const raw = buildRawMessage(input);
 
-  const res = await fetch(DRAFTS_URL, {
+  const res = await request(env, DRAFTS_URL, {
     method: "POST",
     headers: {
       Authorization: `Bearer ${accessToken}`,

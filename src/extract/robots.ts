@@ -1,5 +1,6 @@
 import robotsParser from "robots-parser";
 import type { Env } from "../types";
+import { request } from "../http";
 
 /** One honest identity, reused for the robots check and every page fetch. */
 export const USER_AGENT =
@@ -42,7 +43,7 @@ export async function checkRobots(env: Env, url: string): Promise<RobotsVerdict>
   if (hit !== null) {
     cache = JSON.parse(hit) as RobotsCache;
   } else {
-    cache = await fetchRobots(origin);
+    cache = await fetchRobots(env, origin);
     fetched = true;
     await env.KV.put(key, JSON.stringify(cache), { expirationTtl: ROBOTS_TTL });
   }
@@ -56,9 +57,9 @@ export async function checkRobots(env: Env, url: string): Promise<RobotsVerdict>
   return { allowed, crawlDelayMs, fetched };
 }
 
-async function fetchRobots(origin: string): Promise<RobotsCache> {
+async function fetchRobots(env: Env, origin: string): Promise<RobotsCache> {
   try {
-    const res = await fetch(`${origin}/robots.txt`, {
+    const res = await request(env, `${origin}/robots.txt`, {
       headers: { "User-Agent": USER_AGENT },
       redirect: "follow",
     });

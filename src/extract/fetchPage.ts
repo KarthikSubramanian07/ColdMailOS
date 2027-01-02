@@ -1,6 +1,9 @@
 import type { Env } from "../types";
+import { request } from "../http";
 import { USER_AGENT } from "./robots";
 
+/** Jina is asked to render for up to 30s, so wait a little longer than that. */
+const JINA_TIMEOUT_MS = 35_000;
 /** Safety cap on total page text (very large pages are chunked by the caller). */
 const MAX_TEXT_CHARS = 250_000;
 /** Below this, a page is likely a JS-rendered shell; try a renderer if configured. */
@@ -16,18 +19,18 @@ const THIN_SHELL_CHARS = 600;
  * always the fallback, so the tool works fully without any renderer key.
  */
 export async function fetchPage(url: string, env?: Env): Promise<string> {
-  const native = await fetchNative(url);
+  const native = await fetchNative(url, env);
   if (native.length >= THIN_SHELL_CHARS || !env?.JINA_API_KEY) return native;
   try {
-    const rendered = await fetchViaJina(url, env.JINA_API_KEY);
+    const rendered = await fetchViaJina(url, env, env.JINA_API_KEY);
     return rendered.length > native.length ? rendered : native;
   } catch {
     return native; // renderer failed/blocked: keep whatever the native path got
   }
 }
 
-async function fetchNative(url: string): Promise<string> {
-  const res = await fetch(url, {
+async function fetchNative(url: string, env?: Env): Promise<string> {
+  const res = await request(env, url, {
     headers: { "User-Agent": USER_AGENT, Accept: "text/html,application/xhtml+xml" },
     redirect: "follow",
   });
@@ -36,15 +39,20 @@ async function fetchNative(url: string): Promise<string> {
 }
 
 /** Render a JS page to clean markdown via Jina Reader (r.jina.ai). */
-async function fetchViaJina(url: string, apiKey: string): Promise<string> {
-  const res = await fetch(`https://r.jina.ai/${url}`, {
-    headers: {
-      Authorization: `Bearer ${apiKey}`,
-      "X-Return-Format": "markdown",
-      "X-With-Links-Summary": "true", // append a deduped href/mailto footer
-      "X-Timeout": "30",
+async function fetchViaJina(url: string, env: Env, apiKey: string): Promise<string> {
+  const res = await request(
+    env,
+    `https://r.jina.ai/${url}`,
+    {
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+        "X-Return-Format": "markdown",
+        "X-With-Links-Summary": "true", // append a deduped href/mailto footer
+        "X-Timeout": "30",
+      },
     },
-  });
+    JINA_TIMEOUT_MS,
+  );
   if (!res.ok) throw new Error(`Jina Reader failed (${res.status})`);
   const text = await res.text();
   return text.length > MAX_TEXT_CHARS ? text.slice(0, MAX_TEXT_CHARS) : text;

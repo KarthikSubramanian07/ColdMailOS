@@ -1,4 +1,5 @@
 import type { Env } from "../types";
+import { HttpError, request } from "../http";
 
 const NOTION_API = "https://api.notion.com/v1";
 
@@ -18,7 +19,7 @@ export class NotionClient {
     let res: Response | null = null;
     const maxAttempts = 4;
     for (let attempt = 0; attempt < maxAttempts; attempt++) {
-      res = await fetch(`${NOTION_API}${path}`, { ...init, headers });
+      res = await request(this.env, `${NOTION_API}${path}`, { ...init, headers });
       if (res.status !== 429 && res.status !== 529 && res.status < 500) break;
       if (attempt === maxAttempts - 1) break;
       const retryAfter = Number(res.headers.get("retry-after"));
@@ -28,7 +29,10 @@ export class NotionClient {
     }
     if (!res || !res.ok) {
       const detail = res ? await res.text().catch(() => "") : "no response";
-      throw new Error(`Notion ${init.method ?? "GET"} ${path} failed (${res?.status}): ${detail}`);
+      throw new HttpError(
+        `Notion ${init.method ?? "GET"} ${path} failed (${res?.status}): ${detail}`,
+        res?.status ?? 0,
+      );
     }
     return (await res.json()) as T;
   }
