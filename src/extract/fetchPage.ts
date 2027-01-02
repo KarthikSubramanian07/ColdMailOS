@@ -128,6 +128,9 @@ function resolveLink(href: string, base?: string): string | null {
   const link = href.trim();
   if (/^https?:\/\//i.test(link)) return link;
   if (link.startsWith("#") || !base) return null;
+  // The common case, without building a URL for each link of a long directory.
+  const origin = /^https?:\/\/[^/?#]+/i.exec(base)?.[0];
+  if (origin && /^\/[^/\\]/.test(link)) return origin + link;
   try {
     const url = new URL(link, base);
     return /^https?:$/.test(url.protocol) ? url.href : null;
