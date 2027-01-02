@@ -10,6 +10,8 @@ export const USER_AGENT =
 const BOT_TOKEN = "ColdMailOS";
 /** Cache each origin's robots.txt for a day (KV reads are off the subrequest budget). */
 const ROBOTS_TTL = 24 * 60 * 60;
+/** A site that failed to answer may be back soon, so ask again much earlier. */
+const ROBOTS_BLOCK_TTL = 10 * 60;
 
 interface RobotsCache {
   mode: "rules" | "allow" | "block";
@@ -41,7 +43,9 @@ export async function checkRobots(env: Env, url: string): Promise<RobotsVerdict>
     cache = JSON.parse(hit) as RobotsCache;
   } else {
     cache = await fetchRobots(env, origin);
-    await env.KV.put(key, JSON.stringify(cache), { expirationTtl: ROBOTS_TTL });
+    await env.KV.put(key, JSON.stringify(cache), {
+      expirationTtl: cache.mode === "block" ? ROBOTS_BLOCK_TTL : ROBOTS_TTL,
+    });
   }
 
   if (cache.mode === "allow") return { allowed: true, crawlDelayMs: 0 };

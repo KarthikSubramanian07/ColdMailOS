@@ -73,8 +73,14 @@ async function hasMx(env: Env, domain: string): Promise<boolean | null> {
       headers: { accept: "application/dns-json" },
     });
     if (!res.ok) return null;
-    const data = (await res.json()) as { Answer?: unknown[] };
-    const has = Array.isArray(data.Answer) && data.Answer.length > 0;
+    const data = (await res.json()) as {
+      Status?: number;
+      Answer?: { type?: number; data?: string }[];
+    };
+    // Only "found" (0) and "no such domain" (3) say anything about the domain.
+    if (data.Status && data.Status !== 3) return null;
+    // "0 ." is how a domain states that it accepts no mail (RFC 7505).
+    const has = (data.Answer ?? []).some((a) => a.type === 15 && !/^0\s+\.?$/.test(a.data ?? ""));
     await env.KV.put(key, has ? "1" : "0", { expirationTtl: MX_TTL });
     return has;
   } catch {
