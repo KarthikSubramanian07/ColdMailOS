@@ -49,14 +49,25 @@ export function toTrackedHtml(
   opts: { clicks: boolean; opens: boolean },
 ): string {
   const esc = (s: string) =>
-    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-  let html = esc(body).replace(/https?:\/\/[^\s<]+/g, (u) => {
-    const href = opts.clicks ? `${origin}/c/${trackId}?u=${encodeURIComponent(u)}` : u;
-    return `<a href="${href}">${u}</a>`;
-  });
+    s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+  let html = "";
+  let done = 0;
+  for (const m of body.matchAll(/https?:\/\/[^\s<>"]+/g)) {
+    const url = trimUrl(m[0]);
+    const href = opts.clicks ? `${origin}/c/${trackId}?u=${encodeURIComponent(url)}` : url;
+    html += `${esc(body.slice(done, m.index))}<a href="${esc(href)}">${esc(url)}</a>`;
+    done = m.index + url.length;
+  }
+  html += esc(body.slice(done));
   html = html.replace(/\n/g, "<br>\n");
   if (opts.opens) html += `\n<img src="${origin}/o/${trackId}" width="1" height="1" alt="">`;
   return `<div>${html}</div>`;
+}
+
+/** Leave out punctuation that belongs to the sentence, but keep the ")" of ".../Foo_(bar)". */
+function trimUrl(url: string): string {
+  const trimmed = url.replace(/[.,;:!?'\])]+$/, "");
+  return trimmed.includes("(") && url[trimmed.length] === ")" ? `${trimmed})` : trimmed;
 }
 
 /** A 1x1 transparent GIF for the open pixel. */
