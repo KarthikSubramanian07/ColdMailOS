@@ -1,5 +1,5 @@
 import type { Env } from "../types";
-import { request } from "../http";
+import { HttpError, request } from "../http";
 
 const TOKEN_URL = "https://oauth2.googleapis.com/token";
 const DRAFTS_URL = "https://gmail.googleapis.com/gmail/v1/users/me/drafts";
@@ -19,6 +19,9 @@ export interface DraftOutput {
   link: string;
 }
 
+/** Gmail never confirmed or refused the draft, so it may or may not exist. */
+export class DraftUncertainError extends Error {}
+
 /** Exchange the stored refresh token for a short-lived access token. */
 export async function getAccessToken(env: Env): Promise<string> {
   const res = await request(env, TOKEN_URL, {
@@ -33,7 +36,7 @@ export async function getAccessToken(env: Env): Promise<string> {
   });
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`Gmail token refresh failed (${res.status}): ${detail}`);
+    throw new HttpError(`Gmail token refresh failed (${res.status}): ${detail}`, res.status);
   }
   const data = (await res.json()) as { access_token?: string };
   if (!data.access_token) throw new Error("Gmail token refresh returned no access_token.");
@@ -41,27 +44,36 @@ export async function getAccessToken(env: Env): Promise<string> {
 }
 
 /**
- * Create a Gmail DRAFT (never sends - the OAuth scope is gmail.compose only).
+ * Create a Gmail DRAFT. This app only ever calls drafts.create; the
+ * gmail.compose permission itself would also allow sending.
  * The recipient is pre-filled when we found an email; otherwise it's left blank.
  */
 export async function createDraft(env: Env, input: DraftInput): Promise<DraftOutput> {
   const accessToken = await getAccessToken(env);
   const raw = buildRawMessage(input);
 
-  const res = await request(env, DRAFTS_URL, {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${accessToken}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ message: { raw } }),
-  });
+  let res: Response;
+  try {
+    res = await request(env, DRAFTS_URL, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ message: { raw } }),
+    });
+  } catch (err) {
+    throw new DraftUncertainError(`Gmail did not answer (${err}); check your Drafts folder.`);
+  }
   if (!res.ok) {
     const detail = await res.text().catch(() => "");
-    throw new Error(`Gmail draft create failed (${res.status}): ${detail}`);
+    const message = `Gmail draft create failed (${res.status}): ${detail}`;
+    if (res.status >= 500) throw new DraftUncertainError(`${message}; check your Drafts folder.`);
+    throw new HttpError(message, res.status);
   }
 
-  const data = (await res.json()) as { id?: string; message?: { id?: string } };
+  // The draft exists from here on, so an unreadable answer only costs the exact link.
+  const data = (await res.json().catch(() => ({}))) as { id?: string; message?: { id?: string } };
   const draftId = data.id ?? "";
   const messageId = data.message?.id ?? "";
   // Opens the draft in the Gmail web UI. Falls back to the Drafts list if the
