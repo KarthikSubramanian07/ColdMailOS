@@ -97,7 +97,7 @@ const server = http.createServer(async (req, res) => {
 });
 
 server.listen(PORT, () => {
-  console.log(`\nOpening your browser to authorize Gmail (draft-only) access...`);
+  console.log(`\nOpening your browser to authorize Gmail access (used only to create drafts)...`);
   console.log(`If it doesn't open, visit:\n\n${authUrl}\n`);
   open(authUrl);
 });

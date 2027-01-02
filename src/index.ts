@@ -10,7 +10,7 @@ import { runSetup } from "./notion/setup";
 
 /**
  * ColdMailOS Worker entry.
- *   scheduled -> the weekly scrape (extract contacts -> Notion).
+ *   scheduled -> the scrape, if crons are set (extract contacts -> Notion).
  *   fetch     -> the Notion checkbox webhook (draft email -> Gmail draft; or remove).
  */
 export default {

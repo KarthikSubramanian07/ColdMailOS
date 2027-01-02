@@ -31,7 +31,7 @@ You're cold-emailing people: professors for a PhD/UROP, or founders for an inter
   your list of URLs
         |
         v
-  [ weekly cron ]  fetch each page, extract contacts with an LLM
+  [ POST /scrape ] fetch each page, extract contacts with an LLM
         |
         v
   Notion board  (name, entity, what they work on, email if public)
@@ -43,7 +43,7 @@ You're cold-emailing people: professors for a PhD/UROP, or founders for an inter
 1. **Extract** - a Cloudflare Worker fetches each page you list, strips it to text, and asks an LLM to pull out every contact: *name, role, entity, email (only if actually shown), what they work on, and a profile link*.
 2. **Sync** - new contacts are de-duplicated and pushed into a Notion database you browse and triage like a CRM.
 3. **Draft** - tick **Draft Email** on anyone, and a webhook writes a short, specific outreach email using your background + their work, then creates a Gmail draft with their address pre-filled.
-4. **Send** - you review the draft in Gmail and send it yourself. Always. The tool literally cannot send mail (see [Design principles](#-design-principles-the-non-negotiables)).
+4. **Send** - you review the draft in Gmail and send it yourself. Always. The code has no way to send mail (see [Design principles](#-design-principles-the-non-negotiables)).
 
 Not interested in someone? Tick **Remove** and the row archives itself.
 
@@ -72,8 +72,8 @@ Baked into the code, not just the docs - and true in **both** modes:
 
 | Principle | How it's enforced |
 |---|---|
-| **Never fabricate an email.** | The extraction prompt forbids guessing, and a regex guard drops anything that isn't a real address found on the page. No email visible -> the field stays blank and you fill it in. |
-| **Never send mail automatically.** | The Gmail OAuth scope is `gmail.compose` - **draft-only**. There is no code path, and no *permission*, to send. You always press send. |
+| **Never fabricate an email.** | The extraction prompt forbids guessing, and a check drops any address that doesn't appear in the page text (spelled-out forms like "jane [at] x [dot] edu" count). No email visible -> the field stays blank and you fill it in. |
+| **Never send mail automatically.** | The only Gmail call in the code creates a draft; there is no code path that sends. Google has no drafts-only permission, though: the `gmail.compose` token this app stores **could** send mail if it leaked, so treat it like a password. You always press send. |
 | **No hardcoded targets.** | The public repo ships only generic examples. Your real target lists and background live in gitignored files, pushed to your private Cloudflare KV. |
 | **Respect the open web.** | It reads public pages with an honest User-Agent and **checks `robots.txt` before every fetch** (cached per site, crawl-delay honored). Point it only at pages you're allowed to read. |
 
@@ -83,10 +83,10 @@ Baked into the code, not just the docs - and true in **both** modes:
 
 Five free accounts, ~30-40 min for first-time setup:
 
-- [ ] **[Cloudflare](https://dash.cloudflare.com/sign-up)** - hosts the Worker, cron, and KV storage.
+- [ ] **[Cloudflare](https://dash.cloudflare.com/sign-up)** - hosts the Worker and KV storage.
 - [ ] **[Groq](https://console.groq.com)** - free, fast LLM inference. One API key.
 - [ ] **[Notion](https://notion.so)** - your dashboard + the checkboxes that trigger drafting/removal.
-- [ ] **[Google Cloud](https://console.cloud.google.com)** - a Gmail API OAuth client (draft-only).
+- [ ] **[Google Cloud](https://console.cloud.google.com)** - a Gmail API OAuth client (used only to create drafts).
 - [ ] **Node.js 22+** and **npm** (Wrangler v4 requires Node 22).
 
 ---
@@ -144,7 +144,7 @@ Build the database first - jump to [The Notion dashboard](#-the-notion-dashboard
 
 Two deployments = two databases (same schema). Repeat for each.
 
-### Step 5 - Gmail (draft-only OAuth)
+### Step 5 - Gmail (OAuth for creating drafts)
 1. [Google Cloud Console](https://console.cloud.google.com) -> new project -> enable **Gmail API**.
 2. **OAuth consent screen** -> **External** -> add your Google account as a **Test user**.
 3. **Credentials -> Create -> OAuth client ID -> Web application** -> **Authorized redirect URI** `http://localhost:5173/oauth2callback` -> copy **Client ID** + **Client secret**.
@@ -153,7 +153,7 @@ Two deployments = two databases (same schema). Repeat for each.
    cp .env.example .env    # fill GOOGLE_CLIENT_ID, GOOGLE_CLIENT_SECRET
    npm run gmail:auth      # opens browser -> prints GMAIL_REFRESH_TOKEN
    ```
-   > The consent screen says "Manage drafts and send emails" - that's Google's bundled label, but the scope requested is `gmail.compose`, which **cannot send**. Verify in `scripts/get-gmail-token.mjs`.
+   > The consent screen says "Manage drafts and send emails", and that is accurate: `gmail.compose` is the narrowest permission that can create drafts, and it also allows sending. ColdMailOS only creates drafts - see `src/gmail/drafts.ts`. Keep the refresh token secret, and revoke it at [myaccount.google.com/permissions](https://myaccount.google.com/permissions) if it ever leaks.
 
 ### Step 6 - Your config files
 
@@ -208,12 +208,12 @@ Re-run after editing `source-urls.json` / `private-config.json` / `resume.md`.
 ```bash
 npm run deploy:research      # -> https://coldmailos-research.<you>.workers.dev
 ```
-Test it, then kick off the first scrape (don't wait for the weekly cron):
+Test it, then kick off the first scrape:
 ```bash
 curl https://coldmailos-research.<you>.workers.dev/health   # -> ok
 curl -X POST "https://coldmailos-research.<you>.workers.dev/scrape?secret=YOUR_WEBHOOK_SECRET"
 ```
-The scrape returns a JSON report. On large directories it writes in batches to stay within the free-tier limit and reports `stoppedEarly: true` - just run it again to continue; it resumes where it left off.
+The scrape returns a JSON report. On large directories it writes in batches to stay within the free-tier limit and reports `stoppedEarly: true` - just run it again to continue; it resumes where it left off. If `errors` shows that Groq or Notion refused or didn't answer, fix that first.
 
 ### Step 10 - Wire the Notion automations
 In your database: **---** -> **Automations** -> **New automation**. Create **two**:
@@ -268,8 +268,8 @@ NOT CONTACTED       EMAILED            REPLIED            NO RESPONSE
 
 ## 🔁 The daily loop
 
-1. **Weekly** (automatic): the cron scrapes your URLs, de-dupes, and adds new contacts. Unchanged pages are skipped via content hashing, so it barely touches the LLM.
-2. Open your **🎯 To Draft** view, skim, and tick **Draft Email** on people you like (or **Remove** on ones you don't).
+1. Run `POST /scrape` when you want new contacts (or set `crons` in `wrangler.toml` to have it run by itself; it ships switched off). It reads your URLs, de-dupes, and adds new contacts. Unchanged pages are skipped via content hashing, so it barely touches the LLM.
+2. Open your **🎯 To Draft** view, skim, and tick **Draft Email** on people you like (or **Remove** on ones you don't - later scrapes won't add them again).
 3. Open each **Gmail Draft** link, read, fix anything, send. Set **Status -> Emailed**.
 
 ---
@@ -334,7 +334,7 @@ Lives entirely in free tiers: Cloudflare Workers (100k req/day), KV (100k reads/
 
 - **Your data stays yours.** Background, target lists, and drafts live in *your* Cloudflare + Notion. No shared backend.
 - **It won't invent emails** (either mode). No public address -> blank field. No pattern-guessing.
-- **It can't send email.** `gmail.compose` = drafts only. Sending is a human action, every time.
+- **It doesn't send email.** The code only creates drafts; sending is a human action, every time. The Gmail token itself would allow sending, so keep it secret.
 - **Read only what you're allowed to.** Public directories/portfolios only. `robots.txt` is checked and enforced before every fetch. Be thoughtful with people's inboxes.
 
 ---
@@ -360,7 +360,7 @@ Lives entirely in free tiers: Cloudflare Workers (100k req/day), KV (100k reads/
 | **401** from webhook | `secret` in the automation URL ≠ your `WEBHOOK_SECRET`. |
 | `gmail:auth` "No refresh_token" | Revoke at [myaccount.google.com/permissions](https://myaccount.google.com/permissions) and re-run. |
 | Draft recipient blank | No public email found (by design) - fill **To** in Gmail. |
-| Duplicate rows | The next scrape archives exact duplicates (same email, or name+entity), keeping the most complete. You can also tick **Remove**. |
+| Duplicate rows | The next scrape archives exact duplicates (same name and entity), keeping the one with a draft or the most details. Rows you've already contacted are never archived. You can also tick **Remove**. |
 
 ---
 
@@ -369,12 +369,15 @@ Lives entirely in free tiers: Cloudflare Workers (100k req/day), KV (100k reads/
 ```
 coldmailos/
   src/
-    index.ts              # Worker entry: routes cron + webhook
+    index.ts              # Worker entry: routes the webhook + manual endpoints
     cron.ts               # budgeted, resumable scrape + dedupe archival
     config.ts             # loads per-user config + mode from KV
+    http.ts               # time limits + request counting for every outside call
     groqClient.ts         # shared Groq client (structured outputs + retry)
     llmSchema.ts          # zod + JSON schemas for extraction/drafting/insight
     security.ts           # constant-time secret compare
+    removed.ts            # contacts you removed, so scrapes don't add them again
+    draftClaim.ts         # one draft at a time per row
     suppress.ts           # suppression list + HMAC unsubscribe tokens
     insight.ts            # research-before-draft (one specific detail)
     followups.ts          # cadence-driven follow-up drafts
@@ -386,6 +389,7 @@ coldmailos/
       fetchPage.ts        # fetch + readability strip; optional Jina JS-render
       robots.ts           # robots.txt fetch/cache/enforce + shared User-Agent
       extractWithLLM.ts   # mode-based extraction (structured outputs)
+      emails.ts           # is this address really on the page?
       cache.ts            # content-hash skip + resumable extraction state (KV)
     notion/
       client.ts           # Notion REST wrapper (retry, query/create/update/archive)
@@ -393,7 +397,7 @@ coldmailos/
       sync.ts             # dedupe + duplicate detection
       setup.ts            # ensure columns + arrange the view (Views API)
     drafting/groq.ts      # mode-based outreach + follow-up drafting
-    gmail/drafts.ts       # OAuth refresh + drafts.create (draft-only, HTML/List-Unsubscribe)
+    gmail/drafts.ts       # OAuth refresh + drafts.create (HTML/List-Unsubscribe)
     webhook/handler.ts    # verify secret -> draft, or remove/archive
   scripts/
     get-gmail-token.mjs   # one-time Gmail OAuth
@@ -420,8 +424,8 @@ npm run typecheck  # tsc --noEmit
 
 Two GitHub Actions pipelines ([.github/workflows](.github/workflows)):
 
-- **CI** (`ci.yml`) - on every push/PR, across Node 20 & 22: typecheck -> unit tests -> a `wrangler --dry-run` build check.
-- **CD** (`deploy.yml`) - on push to `main`: runs the tests, then deploys **both** environments. It's a no-op until you add a `CLOUDFLARE_API_TOKEN` repo secret (Settings -> Secrets and variables -> Actions), created from Cloudflare's "Edit Cloudflare Workers" API-token template. Runtime secrets (Groq/Notion/Gmail) already live in Cloudflare, so CD only ships code.
+- **CI** (`ci.yml`) - on every PR and push to `main`, across Node 22 & 24: lint -> typecheck -> unit tests -> a `wrangler --dry-run` build check.
+- **CD** (`deploy.yml`) - on push to `main`: runs the lint, typecheck and tests, then deploys **both** environments. It's a no-op until you add a `CLOUDFLARE_API_TOKEN` repo secret (Settings -> Secrets and variables -> Actions), created from Cloudflare's "Edit Cloudflare Workers" API-token template. Runtime secrets (Groq/Notion/Gmail) already live in Cloudflare, so CD only ships code.
 
 ## 🤝 Contributing
 
