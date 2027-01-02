@@ -41,4 +41,38 @@ describe("htmlToText", () => {
   it("strips remaining tags", () => {
     expect(htmlToText("<div><span>hi</span></div>")).not.toContain("<");
   });
+
+  it("makes relative links absolute, so profile pages can be found", () => {
+    const at = (html: string) => htmlToText(html, "https://x.edu/people/index.html");
+    expect(at('<a href="/~jane">Jane</a>')).toBe("Jane (https://x.edu/~jane)");
+    expect(at('<a href="jane.html">Jane</a>')).toBe("Jane (https://x.edu/people/jane.html)");
+    expect(at('<base href="/staff/"><a href="jane">Jane</a>')).toBe("Jane (https://x.edu/staff/jane)");
+  });
+
+  it("decodes an escaped @ in a mailto link", () => {
+    expect(htmlToText('<a href="mailto:jane%40x.edu">Mail</a>')).toBe("Mail jane@x.edu");
+  });
+
+  it("adds nothing for links that don't lead to a page", () => {
+    for (const href of ["#top", "javascript:void(0)", "tel:+1555", "//["]) {
+      expect(htmlToText(`<a href="${href}">Jane</a>`, "https://x.edu/")).toBe("Jane");
+    }
+  });
+
+  it("starts a new line at <br>", () => {
+    expect(htmlToText('Jane Doe<br>John Roe<br/>Ann Poe<br class="x">Bo')).toBe(
+      "Jane Doe\nJohn Roe\nAnn Poe\nBo",
+    );
+  });
+
+  it("leaves impossible character codes alone instead of failing the page", () => {
+    expect(htmlToText("<p>Jane &#99999999; &#x110000;</p>")).toBe("Jane &#99999999; &#x110000;");
+  });
+
+  it("keeps a name inside an article's header but drops the site header", () => {
+    const out = htmlToText(
+      "<header>SITE</header><main><article><header><h2>Jane Doe</h2></header><p>Vision</p></article></main>",
+    );
+    expect(out).toBe("Jane Doe\nVision");
+  });
 });

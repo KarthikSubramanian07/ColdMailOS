@@ -35,7 +35,7 @@ async function fetchNative(url: string, env?: Env): Promise<string> {
     redirect: "follow",
   });
   if (!res.ok) throw new Error(`Fetch failed (${res.status} ${res.statusText}) for ${url}`);
-  return htmlToText(await res.text());
+  return htmlToText(await res.text(), res.url || url);
 }
 
 /** Render a JS page to clean markdown via Jina Reader (r.jina.ai). */
@@ -64,9 +64,10 @@ async function fetchViaJina(url: string, env: Env, apiKey: string): Promise<stri
  * this use case:
  *   1. Preserve `mailto:` addresses and anchor targets as inline text, because
  *      emails and profile links usually live in <a href> attributes.
+ *      Relative links are resolved against `pageUrl`.
  *   2. Drop nav/header/footer/script/style noise before flattening tags.
  */
-export function htmlToText(html: string): string {
+export function htmlToText(html: string, pageUrl?: string): string {
   let s = html;
 
   // Surface useful hrefs BEFORE we destroy the tags. Note: no angle brackets -
@@ -75,12 +76,17 @@ export function htmlToText(html: string): string {
   //   <a href="mailto:x@y.edu">Name</a>  ->  "Name x@y.edu"
   s = s.replace(
     /<a\b[^>]*href\s*=\s*["']mailto:([^"'?]+)[^>]*>([\s\S]*?)<\/a>/gi,
-    (_m, email, inner) => `${stripTags(inner)} ${decodeEntities(email)}`,
+    (_m, email, inner) => `${stripTags(inner)} ${decodeEntities(email).replace(/%40/, "@")}`,
   );
+  const baseHref = /<base\b[^>]*href\s*=\s*["']([^"']+)["']/i.exec(s)?.[1];
+  const base = (baseHref && resolveLink(decodeEntities(baseHref), pageUrl)) || pageUrl;
   //   <a href="https://.../~jdoe">Jane Doe</a>  ->  "Jane Doe (https://.../~jdoe)"
   s = s.replace(
-    /<a\b[^>]*href\s*=\s*["'](https?:\/\/[^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
-    (_m, href, inner) => `${stripTags(inner)} (${decodeEntities(href)})`,
+    /<a\b[^>]*href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi,
+    (m, href, inner) => {
+      const target = resolveLink(decodeEntities(href), base);
+      return target ? `${stripTags(inner)} (${target})` : m;
+    },
   );
 
   // Remove clearly non-content regions.
@@ -91,12 +97,18 @@ export function htmlToText(html: string): string {
     .replace(/<template[\s\S]*?<\/template>/gi, " ")
     .replace(/<svg[\s\S]*?<\/svg>/gi, " ")
     .replace(/<nav[\s\S]*?<\/nav>/gi, " ")
-    .replace(/<header[\s\S]*?<\/header>/gi, " ")
     .replace(/<footer[\s\S]*?<\/footer>/gi, " ")
     .replace(/<!--[\s\S]*?-->/g, " ");
+  // Only the site's own header is noise. One inside an article or a card often
+  // holds the person's name.
+  const header = s.search(/<header\b/i);
+  const content = s.search(/<(?:main|article)\b/i);
+  if (header >= 0 && (content < 0 || header < content)) {
+    s = s.replace(/<header\b[\s\S]*?<\/header>/i, " ");
+  }
 
   // Turn block boundaries into newlines so people/rows stay separated.
-  s = s.replace(/<\/(p|div|li|tr|h[1-6]|section|article|br)\s*\/?>/gi, "\n");
+  s = s.replace(/<br\b[^>]*>|<\/(p|div|li|tr|h[1-6]|section|article|br)\s*\/?>/gi, "\n");
 
   s = stripTags(s);
   s = decodeEntities(s);
@@ -111,6 +123,19 @@ export function htmlToText(html: string): string {
   return s.length > MAX_TEXT_CHARS ? s.slice(0, MAX_TEXT_CHARS) : s;
 }
 
+/** Absolute form of an http(s) link; null for anything else (#top, tel:, javascript:). */
+function resolveLink(href: string, base?: string): string | null {
+  const link = href.trim();
+  if (/^https?:\/\//i.test(link)) return link;
+  if (link.startsWith("#") || !base) return null;
+  try {
+    const url = new URL(link, base);
+    return /^https?:$/.test(url.protocol) ? url.href : null;
+  } catch {
+    return null;
+  }
+}
+
 function stripTags(s: string): string {
   return s.replace(/<[^>]+>/g, " ");
 }
@@ -123,6 +148,8 @@ function decodeEntities(s: string): string {
     .replace(/&gt;/gi, ">")
     .replace(/&quot;/gi, '"')
     .replace(/&#0?39;|&apos;/gi, "'")
-    .replace(/&#(\d+);/g, (_m, n) => String.fromCodePoint(Number(n)))
-    .replace(/&#x([0-9a-f]+);/gi, (_m, n) => String.fromCodePoint(parseInt(n, 16)));
+    .replace(/&#(\d+);/g, (m, n) => codePoint(Number(n)) ?? m)
+    .replace(/&#x([0-9a-f]+);/gi, (m, n) => codePoint(parseInt(n, 16)) ?? m);
 }
+
+const codePoint = (n: number): string | null => (n <= 0x10ffff ? String.fromCodePoint(n) : null);
