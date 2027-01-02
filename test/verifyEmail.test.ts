@@ -55,11 +55,10 @@ describe("verifyEmail", () => {
 
   it("spends a subrequest only when it hits DNS", async () => {
     stubMx(true);
-    let spent = 0;
-    await verifyEmail(env, "jane@x.edu", () => spent++);
-    expect(spent).toBe(1);
-    spent = 0;
-    await verifyEmail(env, "bad", () => spent++); // invalid syntax, no DNS
-    expect(spent).toBe(0);
+    const requests = { used: 0 };
+    await verifyEmail({ ...env, requests }, "jane@x.edu");
+    expect(requests.used).toBe(1);
+    await verifyEmail({ ...env, requests }, "bad"); // invalid syntax, no DNS
+    expect(requests.used).toBe(1);
   });
 });

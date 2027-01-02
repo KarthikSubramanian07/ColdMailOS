@@ -1,5 +1,6 @@
 import type { Contact, Env, Mode } from "../types";
 import { groqJson } from "../groqClient";
+import { emailExcerpts } from "./emails";
 import {
   CONTACTS_JSON_SCHEMA,
   EMAIL_JSON_SCHEMA,
@@ -72,14 +73,23 @@ export async function extractContacts(
   return raw.map((c) => normalizeContact(c, sourceUrl));
 }
 
-/** Startup fallback: look for a visible contact/careers email on a company page. */
-export async function huntEmail(env: Env, pageText: string): Promise<string | null> {
-  if (!pageText.trim()) return null;
+/**
+ * Startup fallback: look for a visible contact/careers email on a company page.
+ * `beforeCall` runs only if the page shows an address and the LLM is needed.
+ */
+export async function huntEmail(
+  env: Env,
+  pageText: string,
+  beforeCall?: () => Promise<void>,
+): Promise<string | null> {
+  const excerpts = emailExcerpts(pageText);
+  if (!excerpts) return null;
+  await beforeCall?.();
   const content = await groqJson(
     env,
     [
       { role: "system", content: EMAIL_HUNT_PROMPT },
-      { role: "user", content: pageText },
+      { role: "user", content: excerpts },
     ],
     { schema: EMAIL_JSON_SCHEMA, maxTokens: 200 },
   );

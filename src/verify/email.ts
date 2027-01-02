@@ -37,12 +37,8 @@ const DISPOSABLE_DOMAINS = new Set([
 
 const MX_TTL = 7 * 24 * 60 * 60; // cache MX result per domain for a week
 
-/** Grade an address. `spend` is called once if a DNS subrequest was made. */
-export async function verifyEmail(
-  env: Env,
-  email: string,
-  spend?: () => void,
-): Promise<EmailVerdict> {
+/** Grade an address. */
+export async function verifyEmail(env: Env, email: string): Promise<EmailVerdict> {
   const e = email.trim().toLowerCase();
   if (!SYNTAX.test(e)) return { grade: "unknown", reasons: ["invalid_syntax"] };
 
@@ -51,7 +47,7 @@ export async function verifyEmail(
   if (ROLE_PREFIXES.has(local)) reasons.push("role_based");
   if (DISPOSABLE_DOMAINS.has(domain)) reasons.push("disposable");
 
-  const mx = await hasMx(env, domain, spend);
+  const mx = await hasMx(env, domain);
   if (mx === false) reasons.push("no_mx");
 
   let grade: EmailGrade;
@@ -63,7 +59,7 @@ export async function verifyEmail(
 }
 
 /** True/false if the domain has MX records; null if the lookup itself failed. */
-async function hasMx(env: Env, domain: string, spend?: () => void): Promise<boolean | null> {
+async function hasMx(env: Env, domain: string): Promise<boolean | null> {
   const key = `mx:${domain}`;
   const cached = await env.KV.get(key);
   if (cached === "1") return true;
@@ -72,7 +68,6 @@ async function hasMx(env: Env, domain: string, spend?: () => void): Promise<bool
     const res = await request(env, `https://cloudflare-dns.com/dns-query?name=${domain}&type=MX`, {
       headers: { accept: "application/dns-json" },
     });
-    spend?.();
     if (!res.ok) return null;
     const data = (await res.json()) as { Answer?: unknown[] };
     const has = Array.isArray(data.Answer) && data.Answer.length > 0;

@@ -4,6 +4,9 @@ import { fetchPage } from "./extract/fetchPage";
 import { checkRobots } from "./extract/robots";
 import { INSIGHT_JSON_SCHEMA, InsightZ } from "./llmSchema";
 
+/** The start of a page says what someone works on; whole pages can exceed Groq's limits. */
+const MAX_INSIGHT_CHARS = 12_000;
+
 /**
  * Research-before-draft: before writing the email, read the contact's own page
  * (their faculty/company site) and distill one concrete, referenceable detail
@@ -15,7 +18,6 @@ export async function gatherInsight(
   env: Env,
   contact: Contact,
   profile: ProfileConfig,
-  spend?: () => void,
 ): Promise<string | null> {
   const url = contact.profile_url;
   if (!url) return null;
@@ -30,7 +32,6 @@ export async function gatherInsight(
   let text: string;
   try {
     text = await fetchPage(url, env);
-    spend?.();
   } catch {
     return null;
   }
@@ -55,12 +56,11 @@ export async function gatherInsight(
           content:
             `CONTACT: ${contact.contact_name}` +
             (contact.entity_name ? ` (${contact.entity_name})` : "") +
-            `\nSENDER INTERESTS: ${profile.interests}\n\nPAGE TEXT:\n${text}`,
+            `\nSENDER INTERESTS: ${profile.interests}\n\nPAGE TEXT:\n${text.slice(0, MAX_INSIGHT_CHARS)}`,
         },
       ],
       { schema: INSIGHT_JSON_SCHEMA, maxTokens: 500 },
     );
-    spend?.();
   } catch {
     return null;
   }
