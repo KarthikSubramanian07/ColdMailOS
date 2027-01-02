@@ -10,6 +10,23 @@ describe("toTrackedHtml", () => {
     expect(html).not.toContain("/o/abc"); // no pixel
   });
 
+  it.each([
+    ["see https://x.com/?a=1&b=2.", "https://x.com/?a=1&b=2"],
+    ["(see https://x.com/a)", "https://x.com/a"],
+    ["see https://x.com/Foo_(bar).", "https://x.com/Foo_(bar)"],
+    ['"https://x.com/a"', "https://x.com/a"],
+  ])("tracks the exact address in %j", (text, url) => {
+    const html = toTrackedHtml("https://w.example", "abc", text, { clicks: true, opens: false });
+    const href = /href="([^"]+)"/.exec(html)![1];
+    expect(new URL(href).searchParams.get("u")).toBe(url);
+  });
+
+  it("shows the same text as the plain email", () => {
+    const text = "see https://x.com/?a=1&b=2, <ok>.";
+    const html = toTrackedHtml("https://w.example", "abc", text, { clicks: true, opens: false });
+    expect(html.replace(/<[^>]+>/g, "")).toBe("see https://x.com/?a=1&amp;b=2, &lt;ok&gt;.");
+  });
+
   it("leaves links direct when click tracking is off", () => {
     const html = toTrackedHtml("https://w.example", "abc", body, { clicks: false, opens: false });
     expect(html).toContain('href="https://acme.com/work"');

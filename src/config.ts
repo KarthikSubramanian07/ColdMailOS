@@ -9,8 +9,11 @@ import type { Env, Mode, ProfileConfig } from "./types";
 export const KV_KEYS = {
   sourceUrls: "config:source-urls",
   profile: "config:profile",
-  hash: (url: string) => `hash:${url}`,
-  contacts: (hash: string) => `contacts:${hash}`,
+  // Not "hash:", which older versions also wrote for pages they had failed to read.
+  hash: (url: string) => `synced:${url}`,
+  chunk: (hash: string) => `chunk:${hash}`,
+  chunkFailures: (model: string, hash: string) => `chunk-failures:${model}:${hash}`,
+  resume: "scrape:resume",
 } as const;
 
 export async function loadSourceUrls(env: Env): Promise<string[]> {

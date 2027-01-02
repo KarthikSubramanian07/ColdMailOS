@@ -9,11 +9,14 @@ import {
   readCheckbox,
   readUrl,
   readSelect,
+  type NotionPage,
 } from "../notion/client";
 import { PROPS, EMAIL_CONFIDENCE } from "../notion/schema";
 import { draftEmail } from "../drafting/groq";
-import { createDraft } from "../gmail/drafts";
+import { DraftUncertainError, createDraft } from "../gmail/drafts";
+import { claimDraft, releaseDraft } from "../draftClaim";
 import { checkSharedSecret } from "../security";
+import { rememberRemoved } from "../removed";
 import { isSuppressed, unsubscribeUrl } from "../suppress";
 import { gatherInsight } from "../insight";
 import { newTrackId, registerTracking, toTrackedHtml } from "../tracking";
@@ -51,14 +54,26 @@ async function processRow(env: Env, pageId: string, origin: string) {
 
   // Remove takes precedence: archive and stop.
   if (readCheckbox(page, PROPS.remove)) {
+    await rememberRemoved(env, readContact(page));
     await notion.archivePage(pageId);
     return { archived: true };
   }
 
   if (!readCheckbox(page, PROPS.trigger)) return { skipped: "trigger not checked" };
-  if (readUrl(page, PROPS.gmailDraft)) return { skipped: "draft already exists" };
+  if (!(await claimDraft(env, page.id))) return { skipped: "draft already in progress" };
+  let keepClaim = false;
+  try {
+    return await draftRow(env, notion, page.id, origin);
+  } catch (err) {
+    keepClaim = err instanceof DraftUncertainError;
+    throw err;
+  } finally {
+    await releaseDraft(env, page.id, keepClaim);
+  }
+}
 
-  const contact: Contact = {
+function readContact(page: NotionPage): Contact {
+  return {
     contact_name: readTitle(page, PROPS.contactName),
     role: readRichText(page, PROPS.role) || null,
     entity_name: readRichText(page, PROPS.entity) || null,
@@ -67,6 +82,23 @@ async function processRow(env: Env, pageId: string, origin: string) {
     backing_or_affiliation: readRichText(page, PROPS.backing) || null,
     profile_url: readUrl(page, PROPS.profileUrl),
   };
+}
+
+/** A draft whose link could not be saved to Notion; the next attempt saves it. */
+const unsavedLinkKey = (pageId: string) => `draft-link:${pageId}`;
+
+async function draftRow(env: Env, notion: NotionClient, pageId: string, origin: string) {
+  // Read again: another webhook may have finished this row before we claimed it.
+  const page = await notion.getPage(pageId);
+  if (readUrl(page, PROPS.gmailDraft)) return { skipped: "draft already exists" };
+  const unsavedLink = await env.KV.get(unsavedLinkKey(pageId));
+  if (unsavedLink) {
+    await notion.updatePage(pageId, { [PROPS.gmailDraft]: prop.url(unsavedLink) });
+    await env.KV.delete(unsavedLinkKey(pageId));
+    return { skipped: "draft already exists", gmailDraftLink: unsavedLink };
+  }
+
+  const contact = readContact(page);
   if (!contact.contact_name) return { skipped: "row has no name" };
 
   // Never draft to a suppressed (opted-out/bounced) address.
@@ -116,7 +148,12 @@ async function processRow(env: Env, pageId: string, origin: string) {
   });
 
   // 4) Save the draft link back into Notion.
-  await notion.updatePage(pageId, { [PROPS.gmailDraft]: prop.url(gmail.link) });
+  try {
+    await notion.updatePage(pageId, { [PROPS.gmailDraft]: prop.url(gmail.link) });
+  } catch (err) {
+    await env.KV.put(unsavedLinkKey(pageId), gmail.link, { expirationTtl: 60 * 60 * 24 * 7 });
+    throw err;
+  }
 
   return {
     contact: contact.contact_name,

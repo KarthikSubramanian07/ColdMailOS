@@ -1,5 +1,10 @@
 import type { Env } from "./types";
+import { HttpError, request } from "./http";
 
+/** Long answers take a while to generate. */
+const GROQ_TIMEOUT_MS = 60_000;
+/** A longer Retry-After means a daily limit; waiting for it would hang the run. */
+const MAX_RETRY_WAIT_MS = 60_000;
 const GROQ_URL = "https://api.groq.com/openai/v1/chat/completions";
 
 interface GroqResponse {
@@ -49,24 +54,30 @@ export async function groqJson(
   let res: Response | null = null;
   const maxAttempts = 4;
   for (let attempt = 0; attempt < maxAttempts; attempt++) {
-    res = await fetch(GROQ_URL, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
-      body: payload,
-    });
+    res = await request(
+      env,
+      GROQ_URL,
+      {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env.GROQ_API_KEY}`, "Content-Type": "application/json" },
+        body: payload,
+      },
+      GROQ_TIMEOUT_MS,
+    );
     if (res.status !== 429 && res.status < 500) break;
     if (attempt === maxAttempts - 1) break;
     const retryAfter = Number(res.headers.get("retry-after"));
     const waitMs =
       Number.isFinite(retryAfter) && retryAfter > 0 ? retryAfter * 1000 : 2 ** attempt * 1000;
+    if (waitMs > MAX_RETRY_WAIT_MS) break;
     await new Promise((r) => setTimeout(r, waitMs + 300));
   }
 
   if (!res || !res.ok) {
     const detail = res ? await res.text().catch(() => "") : "no response";
-    throw new Error(`Groq call failed (${res?.status}): ${detail}`);
+    throw new HttpError(`Groq call failed (${res?.status}): ${detail}`, res?.status ?? 0);
   }
   const data = (await res.json()) as GroqResponse;
-  if (data.error) throw new Error(`Groq error: ${data.error.message}`);
+  if (data.error) throw new HttpError(`Groq error: ${data.error.message}`, res.status);
   return data.choices?.[0]?.message?.content ?? "{}";
 }

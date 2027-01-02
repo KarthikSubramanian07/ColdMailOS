@@ -1,4 +1,5 @@
 import type { Env } from "../types";
+import { request } from "../http";
 
 /**
  * Lightweight, Workers-native email grading. We do everything that's possible
@@ -26,6 +27,10 @@ const ROLE_PREFIXES = new Set([
   "billing", "webmaster", "postmaster", "enquiries", "inquiries", "general",
 ]);
 
+/** True for a mailbox that belongs to a team or office rather than one person. */
+export const isRoleAddress = (email: string): boolean =>
+  ROLE_PREFIXES.has(email.trim().toLowerCase().split("@")[0]);
+
 /** A representative disposable-domain set. Extend or load a full list into KV. */
 const DISPOSABLE_DOMAINS = new Set([
   "mailinator.com", "guerrillamail.com", "10minutemail.com", "yopmail.com",
@@ -36,21 +41,17 @@ const DISPOSABLE_DOMAINS = new Set([
 
 const MX_TTL = 7 * 24 * 60 * 60; // cache MX result per domain for a week
 
-/** Grade an address. `spend` is called once if a DNS subrequest was made. */
-export async function verifyEmail(
-  env: Env,
-  email: string,
-  spend?: () => void,
-): Promise<EmailVerdict> {
+/** Grade an address. */
+export async function verifyEmail(env: Env, email: string): Promise<EmailVerdict> {
   const e = email.trim().toLowerCase();
   if (!SYNTAX.test(e)) return { grade: "unknown", reasons: ["invalid_syntax"] };
 
-  const [local, domain] = e.split("@");
+  const domain = e.split("@")[1];
   const reasons: string[] = [];
-  if (ROLE_PREFIXES.has(local)) reasons.push("role_based");
+  if (isRoleAddress(e)) reasons.push("role_based");
   if (DISPOSABLE_DOMAINS.has(domain)) reasons.push("disposable");
 
-  const mx = await hasMx(env, domain, spend);
+  const mx = await hasMx(env, domain);
   if (mx === false) reasons.push("no_mx");
 
   let grade: EmailGrade;
@@ -62,19 +63,24 @@ export async function verifyEmail(
 }
 
 /** True/false if the domain has MX records; null if the lookup itself failed. */
-async function hasMx(env: Env, domain: string, spend?: () => void): Promise<boolean | null> {
+async function hasMx(env: Env, domain: string): Promise<boolean | null> {
   const key = `mx:${domain}`;
   const cached = await env.KV.get(key);
   if (cached === "1") return true;
   if (cached === "0") return false;
   try {
-    const res = await fetch(`https://cloudflare-dns.com/dns-query?name=${domain}&type=MX`, {
+    const res = await request(env, `https://cloudflare-dns.com/dns-query?name=${domain}&type=MX`, {
       headers: { accept: "application/dns-json" },
     });
-    spend?.();
     if (!res.ok) return null;
-    const data = (await res.json()) as { Answer?: unknown[] };
-    const has = Array.isArray(data.Answer) && data.Answer.length > 0;
+    const data = (await res.json()) as {
+      Status?: number;
+      Answer?: { type?: number; data?: string }[];
+    };
+    // Only "found" (0) and "no such domain" (3) say anything about the domain.
+    if (data.Status && data.Status !== 3) return null;
+    // "0 ." is how a domain states that it accepts no mail (RFC 7505).
+    const has = (data.Answer ?? []).some((a) => a.type === 15 && !/^0\s+\.?$/.test(a.data ?? ""));
     await env.KV.put(key, has ? "1" : "0", { expirationTtl: MX_TTL });
     return has;
   } catch {

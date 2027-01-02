@@ -1,5 +1,13 @@
 import type { Contact } from "../types";
-import { NotionClient, prop, readTitle, readRichText, readEmail } from "./client";
+import {
+  NotionClient,
+  prop,
+  readTitle,
+  readRichText,
+  readEmail,
+  readSelect,
+  readUrl,
+} from "./client";
 import { PROPS, STATUS } from "./schema";
 
 /** Notion property payload for a new contact row. */
@@ -58,8 +66,10 @@ export function dedupeBatch(contacts: Contact[]): Contact[] {
 
 export interface ExistingRow {
   pageId: string;
-  nameKey: string; // grouping identity (always present)
+  nameKey: string | null; // grouping identity; null if name or entity is blank
   keys: string[]; // all keys this row occupies (name+entity, and email if any)
+  contacted: boolean; // the user has moved it past "Not Contacted"
+  drafted: boolean; // has a Gmail draft
   filled: number; // completeness score (which optional fields are populated)
 }
 
@@ -80,20 +90,31 @@ export async function loadExistingRows(
       (readRichText(page, PROPS.contextSummary) ? 1 : 0) +
       (readRichText(page, PROPS.role) ? 1 : 0) +
       (entity ? 1 : 0);
-    rows.push({ pageId: page.id, nameKey: nk, keys: ek ? [nk, ek] : [nk], filled });
+    const status = readSelect(page, PROPS.status);
+    rows.push({
+      pageId: page.id,
+      nameKey: name.trim() && entity?.trim() ? nk : null,
+      keys: ek ? [nk, ek] : [nk],
+      contacted: status !== null && status !== STATUS.notContacted,
+      drafted: readUrl(page, PROPS.gmailDraft) !== null,
+      filled,
+    });
   }
   return rows;
 }
 
 /**
  * Given all rows, return the page IDs of duplicates to archive - grouping by the
- * name+entity identity and keeping, per group, the most complete row (ties keep
- * the first). Grouping by name+entity (not email) catches same-person rows that
- * differ only by whether an email was captured.
+ * name+entity identity and keeping, per group, the row with the most history,
+ * then the most complete one (ties keep the first). Rows the user has already
+ * contacted are never archived: their status and follow-ups exist nowhere else.
+ * Grouping by name+entity (not email) catches same-person rows that differ only
+ * by whether an email was captured.
  */
 export function duplicatePageIds(rows: ExistingRow[]): string[] {
   const byKey = new Map<string, ExistingRow[]>();
   for (const r of rows) {
+    if (r.nameKey === null) continue;
     const group = byKey.get(r.nameKey);
     if (group) group.push(r);
     else byKey.set(r.nameKey, [r]);
@@ -101,8 +122,13 @@ export function duplicatePageIds(rows: ExistingRow[]): string[] {
   const toArchive: string[] = [];
   for (const group of byKey.values()) {
     if (group.length < 2) continue;
-    group.sort((a, b) => b.filled - a.filled); // keep the most complete
-    toArchive.push(...group.slice(1).map((r) => r.pageId));
+    group.sort(
+      (a, b) =>
+        Number(b.contacted) - Number(a.contacted) ||
+        Number(b.drafted) - Number(a.drafted) ||
+        b.filled - a.filled,
+    );
+    toArchive.push(...group.slice(1).flatMap((r) => (r.contacted ? [] : [r.pageId])));
   }
   return toArchive;
 }

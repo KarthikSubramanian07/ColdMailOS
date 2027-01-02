@@ -124,17 +124,27 @@ describe("dedupeBatch", () => {
 });
 
 describe("duplicatePageIds", () => {
+  const fresh = { contacted: false, drafted: false };
   it("groups by name+entity and archives all but the most complete row", () => {
     const rows = [
-      { pageId: "a", nameKey: "ne:jane|mit", keys: ["ne:jane|mit"], filled: 1 },
-      { pageId: "b", nameKey: "ne:jane|mit", keys: ["ne:jane|mit", "email:j@x.edu"], filled: 3 },
-      { pageId: "c", nameKey: "ne:solo|", keys: ["ne:solo|"], filled: 0 },
+      { pageId: "a", nameKey: "ne:jane|mit", keys: ["ne:jane|mit"], ...fresh, filled: 1 },
+      { pageId: "b", nameKey: "ne:jane|mit", keys: ["ne:jane|mit", "email:j@x.edu"], ...fresh, filled: 3 },
+      { pageId: "c", nameKey: "ne:solo|", keys: ["ne:solo|"], ...fresh, filled: 0 },
     ];
     // catches the email/no-email duplicate of the same person (a is archived, b kept)
     expect(duplicatePageIds(rows)).toEqual(["a"]);
   });
+  it("keeps the row with history over a fresher, more complete copy", () => {
+    const row = { nameKey: "ne:jane|mit", keys: [], ...fresh };
+    const full = { ...row, pageId: "full", filled: 4 };
+    const drafted = { ...row, pageId: "drafted", drafted: true, filled: 1 };
+    const emailed = { ...row, pageId: "emailed", contacted: true, filled: 0 };
+    const replied = { ...row, pageId: "replied", contacted: true, filled: 0 };
+    expect(duplicatePageIds([full, drafted])).toEqual(["full"]);
+    expect(duplicatePageIds([full, drafted, emailed, replied])).toEqual(["drafted", "full"]);
+  });
   it("returns nothing when there are no duplicates", () => {
-    expect(duplicatePageIds([{ pageId: "a", nameKey: "k1", keys: ["k1"], filled: 0 }])).toEqual([]);
+    expect(duplicatePageIds([{ pageId: "a", nameKey: "k1", keys: ["k1"], ...fresh, filled: 0 }])).toEqual([]);
   });
 });
 

@@ -1,5 +1,6 @@
 import type { Contact, Env, Mode } from "../types";
 import { groqJson } from "../groqClient";
+import { emailExcerpts, emailIsOnPage } from "./emails";
 import {
   CONTACTS_JSON_SCHEMA,
   EMAIL_JSON_SCHEMA,
@@ -69,23 +70,37 @@ export async function extractContacts(
   // something zod rejects.
   const validated = ExtractionZ.safeParse(safeJson(content));
   const raw = validated.success ? validated.data.contacts : parseContacts(content);
-  return raw.map((c) => normalizeContact(c, sourceUrl));
+  return raw.map((c) => {
+    const contact = normalizeContact(c, sourceUrl);
+    // The prompt forbids guessing, but only the page itself can prove an address is real.
+    if (contact.email && !emailIsOnPage(contact.email, pageText)) contact.email = null;
+    return contact;
+  });
 }
 
-/** Startup fallback: look for a visible contact/careers email on a company page. */
-export async function huntEmail(env: Env, pageText: string): Promise<string | null> {
-  if (!pageText.trim()) return null;
+/**
+ * Startup fallback: look for a visible contact/careers email on a company page.
+ * `beforeCall` runs only if the page shows an address and the LLM is needed.
+ */
+export async function huntEmail(
+  env: Env,
+  pageText: string,
+  beforeCall?: () => Promise<void>,
+): Promise<string | null> {
+  const excerpts = emailExcerpts(pageText);
+  if (!excerpts) return null;
+  await beforeCall?.();
   const content = await groqJson(
     env,
     [
       { role: "system", content: EMAIL_HUNT_PROMPT },
-      { role: "user", content: pageText },
+      { role: "user", content: excerpts },
     ],
     { schema: EMAIL_JSON_SCHEMA, maxTokens: 200 },
   );
   const parsed = EmailHitZ.safeParse(safeJson(content));
-  const email = parsed.success ? parsed.data.email : null;
-  return email ? validEmail(email) : null;
+  const email = validEmail((parsed.success && parsed.data.email) || "");
+  return email && emailIsOnPage(email, pageText) ? email : null;
 }
 
 function safeJson(s: string): unknown {
@@ -133,7 +148,7 @@ function clean(v: unknown): string | null {
   return t && t.toLowerCase() !== "null" && t.toLowerCase() !== "n/a" ? t : null;
 }
 
-/** Guard against a fabricated address: require a real-looking email. */
+/** Require a real-looking email. `emailIsOnPage` checks that it was not made up. */
 export function validEmail(email: string): string | null {
   const e = email.trim().toLowerCase();
   return /^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(e) ? e : null;
