@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chunkText, runScrape } from "../src/cron";
 import { handleScrapeBatch } from "../src/queue";
 import { handleWebhook } from "../src/webhook/handler";
-import { fakeWorld, json, llm, people } from "./fakeWorld";
+import { fakeWorld, json, llm, people, rowId } from "./fakeWorld";
 
 beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => {}));
 afterEach(() => vi.unstubAllGlobals());
@@ -158,6 +158,29 @@ describe("when Notion refuses a row", () => {
     expect((await runScrape(w.env)).stoppedEarly).toBe(true);
     expect(writes).toBe(3);
   });
+});
+
+it("archives only rows that are certainly the same person", async () => {
+  const row = (n: number, name: string, entity: string, status: string) => ({
+    id: rowId(n),
+    properties: {
+      "Contact Name": { title: [{ plain_text: name }] },
+      Entity: { rich_text: [{ plain_text: entity }] },
+      Status: { select: { name: status } },
+    },
+  });
+  const w = fakeWorld({
+    rows: [
+      row(1, "", "", "Not Contacted"),
+      row(2, "", "", "Not Contacted"),
+      row(3, "Ann Lee", "", "Not Contacted"),
+      row(4, "Ann Lee", "", "Not Contacted"),
+      row(5, "Jane", "MIT", "Not Contacted"),
+      row(6, "Jane", "MIT", "Emailed"),
+    ],
+  });
+  await runScrape(w.env);
+  expect(w.rows.filter((r) => r.archived).map((r) => r.id)).toEqual([rowId(5)]);
 });
 
 describe("removing a contact", () => {
