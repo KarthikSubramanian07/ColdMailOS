@@ -60,6 +60,11 @@ describe("emailExcerpts", () => {
   it.each(["a@b.co", "a [at] b [dot] co", "a at b dot co", "{a, b}@c.co"])("keeps %j", (text) =>
     expect(emailExcerpts(text)).toBe(text),
   );
+  it("stays fast on a long unbroken string", () => {
+    const start = performance.now();
+    expect(emailExcerpts("x".repeat(250_000))).toBe("");
+    expect(performance.now() - start).toBeLessThan(2000);
+  });
   it("does not cut an address that follows closely after another", () => {
     const text = `a@b.co${" ".repeat(290)}someone.else@example.com`;
     expect(emailExcerpts(text)).toBe(text);

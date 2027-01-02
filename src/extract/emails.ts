@@ -2,8 +2,9 @@
 const AT = String.raw`(?:\s*@\s*|\s*[\[({<]\s*(?:at|@)\s*[\])}>]\s*)`;
 const DOT = String.raw`(?:\s*\.\s*|\s*[\[({<]\s*(?:dot|\.)\s*[\])}>]\s*|\s+dot\s+)`;
 
+// The length limit keeps this fast on pages with very long unbroken strings.
 const ADDRESS = new RegExp(
-  String.raw`[\w.%+-]+${AT}[\w-]|[\w.%+-]+\s+at\s+[\w-]+\s+dot\s+\w|[\])}]${AT}[\w-]`,
+  String.raw`[\w.%+-]{1,64}${AT}[\w-]|[\w.%+-]{1,64}\s+at\s+[\w-]+\s+dot\s+\w|[\])}]${AT}[\w-]`,
   "gi",
 );
 const AROUND = 300;
