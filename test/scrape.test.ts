@@ -7,7 +7,12 @@ import { fakeWorld, json, llm, people, rowId } from "./fakeWorld";
 beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => {}));
 afterEach(() => vi.unstubAllGlobals());
 
-const refused = (status: number) => json({ error: { message: "no" } }, status);
+/** The long Retry-After keeps the client from waiting and asking again within the test. */
+const refused = (status: number) =>
+  new Response(JSON.stringify({ error: { message: "no" } }), {
+    status,
+    headers: { "retry-after": "3600" },
+  });
 
 describe("when Groq fails", () => {
   it.each([401, 404])("stops on a %i and reads the page once that is fixed", async (status) => {
@@ -38,6 +43,15 @@ describe("when Groq fails", () => {
     }
     expect(w.names()).toEqual(["Ann"]);
     expect(w.prompts.filter((p) => p.text.includes("Bad"))).toHaveLength(3);
+  });
+
+  it("is not held up forever by a part that always causes a server error", async () => {
+    const w = fakeWorld({
+      urls: ["https://a.edu/1", "https://a.edu/2"],
+      groq: (_n, text) => (text.includes("/1") ? refused(500) : people({ contact_name: "Z" })),
+    });
+    for (let run = 0; run < 4; run++) await runScrape(w.env);
+    expect(w.names()).toEqual(["Z"]);
   });
 
   it("makes the queue retry instead of acknowledging the page", async () => {
@@ -157,6 +171,20 @@ describe("when Notion refuses a row", () => {
     });
     expect((await runScrape(w.env)).stoppedEarly).toBe(true);
     expect(writes).toBe(3);
+  });
+
+  it("is not held up forever by a page with three bad rows", async () => {
+    const w = fakeWorld({
+      urls: ["https://a.edu/1", "https://a.edu/2"],
+      notionWrite: (_m, body) => (JSON.stringify(body).includes("Bad") ? json({}, 400) : undefined),
+      groq: (_n, text) =>
+        text.includes("/1")
+          ? people({ contact_name: "Bad1" }, { contact_name: "Bad2" }, { contact_name: "Bad3" })
+          : people({ contact_name: "Z" }),
+    });
+    await runScrape(w.env);
+    await runScrape(w.env);
+    expect(w.names()).toEqual(["Z"]);
   });
 });
 

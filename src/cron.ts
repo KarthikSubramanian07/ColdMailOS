@@ -143,11 +143,18 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
         break;
       }
       next = null;
+      if (rowRefusals >= MAX_ROW_REFUSALS) {
+        // Go on with the next page then, in case it was only these rows after all.
+        if (i + 1 < urls.length) next = { url: urls[i + 1], tries: 0 };
+        report.stoppedEarly = true;
+        break;
+      }
     }
   } catch (err) {
     if (!(err instanceof StopRun) || onlyUrl) throw err; // a queue retries the message later
     report.stoppedEarly = true;
     report.errors.push(err.message);
+    if (next) next.tries++;
   } finally {
     if (!onlyUrl && (resume || next)) await saveResume(env, next);
   }
@@ -213,9 +220,12 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
         await saveChunkContacts(env, chunkHash, contacts);
         extracted.push(...contacts);
       } catch (err) {
-        if (isOutage(err)) throw new StopRun(`extract ${url}: ${errText(err)}`);
-        report.errors.push(`extract ${url}: ${errText(err)}`);
-        await countChunkFailure(env, chunkHash);
+        const message = `extract ${url}: ${errText(err)}`;
+        const status = err instanceof HttpError ? err.status : 0;
+        // A server error can also be caused by this chunk, so it may not stop every run.
+        if (!isOutage(err) || status === 0 || status >= 500) await countChunkFailure(env, chunkHash);
+        if (isOutage(err)) throw new StopRun(message);
+        report.errors.push(message);
         complete = false;
       }
     }
@@ -235,7 +245,7 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
       // Optional email fallback on a linked page (always on in startup mode).
       if (!contact.email && contact.profile_url && enrichEnabled && maxEnrich > 0 && left() > HUNT_BUDGET) {
         maxEnrich--;
-        const found = await tryFindEmail(contact.profile_url);
+        const found = await tryFindEmail(contact.profile_url, lastTry);
         if (found) {
           contact.email = found;
           report.emailsFoundViaFallback++;
@@ -268,9 +278,13 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
         const message = `create ${contact.contact_name}: ${errText(err)}`;
         // A 400 is about this row, unless every row gets one (a missing column).
         const rowOnly = err instanceof HttpError && err.status === 400;
-        if (!rowOnly || ++rowRefusals >= MAX_ROW_REFUSALS) throw new StopRun(message);
+        if (!rowOnly) throw new StopRun(message);
         report.errors.push(message);
         complete = false;
+        if (++rowRefusals >= MAX_ROW_REFUSALS) {
+          if (onlyUrl) throw new StopRun(message);
+          return true;
+        }
       }
     }
 
@@ -282,7 +296,7 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
   }
 
   /** Try a few common paths on a company/profile site for a visible email. */
-  async function tryFindEmail(baseUrl: string): Promise<string | null> {
+  async function tryFindEmail(baseUrl: string, lastTry: boolean): Promise<string | null> {
     for (const candidate of candidatePages(baseUrl, mode)) {
       if (left() <= HUNT_BUDGET) return null;
       const gate = await checkRobots(env, candidate);
@@ -297,7 +311,7 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
         const email = await huntEmail(env, text, throttle);
         if (email) return email;
       } catch (err) {
-        if (isOutage(err)) throw new StopRun(`find email on ${candidate}: ${errText(err)}`);
+        if (isOutage(err) && !lastTry) throw new StopRun(`find email on ${candidate}: ${errText(err)}`);
         report.errors.push(`find email on ${candidate}: ${errText(err)}`);
       }
     }
