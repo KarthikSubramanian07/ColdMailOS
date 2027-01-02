@@ -19,6 +19,7 @@ import {
   type Resume,
 } from "./extract/cache";
 import { NotionClient } from "./notion/client";
+import { wasRemoved } from "./removed";
 import {
   contactKeys,
   contactToProperties,
@@ -35,6 +36,7 @@ export interface ScrapeReport {
   urlsFailed: number;
   created: number;
   skippedDuplicate: number;
+  skippedRemoved: number;
   duplicatesArchived: number;
   emailsFoundViaFallback: number;
   robotsBlocked: number;
@@ -92,6 +94,7 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
     urlsFailed: 0,
     created: 0,
     skippedDuplicate: 0,
+    skippedRemoved: 0,
     duplicatesArchived: 0,
     emailsFoundViaFallback: 0,
     robotsBlocked: 0,
@@ -223,6 +226,10 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
         report.skippedDuplicate++;
         continue;
       }
+      if (await wasRemoved(env, contact)) {
+        report.skippedRemoved++;
+        continue;
+      }
       if (left() <= SAFETY_MARGIN + 1) return lastTry;
 
       // Optional email fallback on a linked page (always on in startup mode).
@@ -234,6 +241,10 @@ export async function runScrape(baseEnv: Env, onlyUrl?: string): Promise<ScrapeR
           report.emailsFoundViaFallback++;
           if (contactKeys(contact).some((k) => seen.has(k))) {
             report.skippedDuplicate++;
+            continue;
+          }
+          if (await wasRemoved(env, contact)) {
+            report.skippedRemoved++;
             continue;
           }
         }

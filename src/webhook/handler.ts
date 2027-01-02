@@ -9,12 +9,14 @@ import {
   readCheckbox,
   readUrl,
   readSelect,
+  type NotionPage,
 } from "../notion/client";
 import { PROPS, EMAIL_CONFIDENCE } from "../notion/schema";
 import { draftEmail } from "../drafting/groq";
 import { DraftUncertainError, createDraft } from "../gmail/drafts";
 import { claimDraft, releaseDraft } from "../draftClaim";
 import { checkSharedSecret } from "../security";
+import { rememberRemoved } from "../removed";
 import { isSuppressed, unsubscribeUrl } from "../suppress";
 import { gatherInsight } from "../insight";
 import { newTrackId, registerTracking, toTrackedHtml } from "../tracking";
@@ -52,6 +54,7 @@ async function processRow(env: Env, pageId: string, origin: string) {
 
   // Remove takes precedence: archive and stop.
   if (readCheckbox(page, PROPS.remove)) {
+    await rememberRemoved(env, readContact(page));
     await notion.archivePage(pageId);
     return { archived: true };
   }
@@ -69,6 +72,18 @@ async function processRow(env: Env, pageId: string, origin: string) {
   }
 }
 
+function readContact(page: NotionPage): Contact {
+  return {
+    contact_name: readTitle(page, PROPS.contactName),
+    role: readRichText(page, PROPS.role) || null,
+    entity_name: readRichText(page, PROPS.entity) || null,
+    email: readEmail(page, PROPS.email),
+    context_summary: readRichText(page, PROPS.contextSummary) || null,
+    backing_or_affiliation: readRichText(page, PROPS.backing) || null,
+    profile_url: readUrl(page, PROPS.profileUrl),
+  };
+}
+
 /** A draft whose link could not be saved to Notion; the next attempt saves it. */
 const unsavedLinkKey = (pageId: string) => `draft-link:${pageId}`;
 
@@ -83,15 +98,7 @@ async function draftRow(env: Env, notion: NotionClient, pageId: string, origin: 
     return { skipped: "draft already exists", gmailDraftLink: unsavedLink };
   }
 
-  const contact: Contact = {
-    contact_name: readTitle(page, PROPS.contactName),
-    role: readRichText(page, PROPS.role) || null,
-    entity_name: readRichText(page, PROPS.entity) || null,
-    email: readEmail(page, PROPS.email),
-    context_summary: readRichText(page, PROPS.contextSummary) || null,
-    backing_or_affiliation: readRichText(page, PROPS.backing) || null,
-    profile_url: readUrl(page, PROPS.profileUrl),
-  };
+  const contact = readContact(page);
   if (!contact.contact_name) return { skipped: "row has no name" };
 
   // Never draft to a suppressed (opted-out/bounced) address.

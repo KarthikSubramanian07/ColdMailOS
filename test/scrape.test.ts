@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { chunkText, runScrape } from "../src/cron";
 import { handleScrapeBatch } from "../src/queue";
+import { handleWebhook } from "../src/webhook/handler";
 import { fakeWorld, json, llm, people } from "./fakeWorld";
 
 beforeEach(() => void vi.spyOn(console, "log").mockImplementation(() => {}));
@@ -156,6 +157,49 @@ describe("when Notion refuses a row", () => {
     });
     expect((await runScrape(w.env)).stoppedEarly).toBe(true);
     expect(writes).toBe(3);
+  });
+});
+
+describe("removing a contact", () => {
+  const remove = async (w: ReturnType<typeof fakeWorld>) => {
+    w.rows[0].properties.Remove = { checkbox: true };
+    await handleWebhook(
+      new Request("https://w.dev/webhook/notion?secret=s", {
+        method: "POST",
+        body: JSON.stringify({ data: { id: w.rows[0].id } }),
+      }),
+      w.env,
+    );
+  };
+  const world = (...contacts: Parameters<typeof people>) => {
+    let edits = 0;
+    return fakeWorld({
+      urls: ["https://a.edu/p"],
+      page: () => `<p>Updated ${edits++}. jane@a.edu office@a.edu</p>`,
+      groq: () => people(...contacts),
+    });
+  };
+
+  it("keeps them out when the page changes", async () => {
+    const w = world({ contact_name: "Jane", entity_name: "Lab", email: "jane@a.edu" });
+    await runScrape(w.env);
+    await remove(w);
+    expect((await runScrape(w.env)).skippedRemoved).toBe(1);
+    expect(w.names()).toEqual([]);
+  });
+
+  it("does not keep out colleagues who share an office mailbox", async () => {
+    const w = world({ contact_name: "Jane", email: "office@a.edu" });
+    await runScrape(w.env);
+    await remove(w);
+    const again = fakeWorld({
+      urls: ["https://a.edu/p"],
+      page: () => "<p>office@a.edu</p>",
+      groq: () => people({ contact_name: "Jane" }, { contact_name: "Bob", email: "office@a.edu" }),
+    });
+    for (const [k, v] of w.kv) if (k.startsWith("removed:")) again.kv.set(k, v);
+    await runScrape(again.env);
+    expect(again.names()).toEqual(["Bob"]);
   });
 });
 

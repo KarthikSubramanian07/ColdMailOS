@@ -27,6 +27,10 @@ const ROLE_PREFIXES = new Set([
   "billing", "webmaster", "postmaster", "enquiries", "inquiries", "general",
 ]);
 
+/** True for a mailbox that belongs to a team or office rather than one person. */
+export const isRoleAddress = (email: string): boolean =>
+  ROLE_PREFIXES.has(email.trim().toLowerCase().split("@")[0]);
+
 /** A representative disposable-domain set. Extend or load a full list into KV. */
 const DISPOSABLE_DOMAINS = new Set([
   "mailinator.com", "guerrillamail.com", "10minutemail.com", "yopmail.com",
@@ -42,9 +46,9 @@ export async function verifyEmail(env: Env, email: string): Promise<EmailVerdict
   const e = email.trim().toLowerCase();
   if (!SYNTAX.test(e)) return { grade: "unknown", reasons: ["invalid_syntax"] };
 
-  const [local, domain] = e.split("@");
+  const domain = e.split("@")[1];
   const reasons: string[] = [];
-  if (ROLE_PREFIXES.has(local)) reasons.push("role_based");
+  if (isRoleAddress(e)) reasons.push("role_based");
   if (DISPOSABLE_DOMAINS.has(domain)) reasons.push("disposable");
 
   const mx = await hasMx(env, domain);
